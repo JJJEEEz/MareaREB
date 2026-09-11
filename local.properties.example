@@ -1,0 +1,12 @@
+## Configuración Local para Marea REB (Android + Supabase)
+## Copia este archivo y renómbralo como "local.properties" en la raíz del proyecto.
+## NOTA: "local.properties" está en .gitignore y NUNCA debe subirse a GitHub.
+
+# Ruta a tu SDK de Android (se autogenera al abrir el proyecto en Android Studio)
+# sdk.dir=C\:\\Users\\tu_usuario\\AppData\\Local\\Android\\Sdk (Windows)
+# sdk.dir=/Users/tu_usuario/Library/Android/sdk (macOS)
+# sdk.dir=/home/tu_usuario/Android/Sdk (Linux)
+
+# Credenciales de tu proyecto de Supabase (Obtenlas en https://supabase.com -> Project Settings -> API)
+SUPABASE_URL=https://your-project-ref.supabase.co
+SUPABASE_KEY=your-anon-key-here

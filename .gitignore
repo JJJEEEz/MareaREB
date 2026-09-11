@@ -1,0 +1,77 @@
+# Built application files
+*.apk
+*.aar
+*.ap_
+*.aab
+
+# Files for the ART/Dalvik VM
+*.dex
+
+# Java class files
+*.class
+
+# Generated files
+bin/
+gen/
+out/
+build/
+app/build/
+/build/
+/captures/
+.externalNativeBuild
+.cxx
+
+# Gradle files
+.gradle/
+build/
+gradle-app.setting
+!gradle-wrapper.jar
+.gradletasknamecache
+
+# Local configuration file (contains private keys, SDK paths and Supabase secrets)
+local.properties
+/local.properties
+*.local.properties
+
+# Log files and crash dumps
+*.log
+hs_err_pid*
+replay_pid*
+*.stackdump
+
+# Android Studio and IntelliJ IDEA
+*.iml
+.idea/
+.idea/caches/
+.idea/libraries/
+.idea/modules.xml
+.idea/workspace.xml
+.idea/navEditor.xml
+.idea/assetWizardSettings.xml
+.idea/compiler.xml
+.idea/jarRepositories.xml
+.idea/misc.xml
+.idea/vcs.xml
+
+# Kotlin
+.kotlin/
+
+# OS specific
+.DS_Store
+Thumbs.db
+
+# Signing files / Keystores
+*.jks
+*.keystore
+*.p12
+
+# Google services (if used)
+google-services.json
+
+# Scratch and export files
+promp.txt
+*.pdf
+!registro_Animo.pdf
+!registro_animo.pdf
+
+
