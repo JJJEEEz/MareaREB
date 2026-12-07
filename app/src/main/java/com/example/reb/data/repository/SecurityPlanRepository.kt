@@ -5,6 +5,7 @@ import com.example.reb.data.local.dao.EmergencyContactDao
 import com.example.reb.data.local.dao.SecurityPlanDao
 import com.example.reb.data.local.entity.EmergencyContact
 import com.example.reb.data.local.entity.SecurityPlan
+import com.example.reb.util.IdGenerator
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.gotrue.auth
 import io.github.jan.supabase.postgrest.postgrest
@@ -48,9 +49,15 @@ class SecurityPlanRepository(
         val currentUserId = supabaseClient?.auth?.currentUserOrNull()?.id
             ?: supabaseClient?.auth?.currentSessionOrNull()?.user?.id
             ?: "guest"
-        val localContact = contact.copy(userId = currentUserId, isSynced = false, updatedAt = System.currentTimeMillis())
-        val id = emergencyContactDao.insertOrUpdateContact(localContact)
-        val savedContact = localContact.copy(id = id)
+        val localContact = contact.copy(
+            id = if (contact.id == 0L) IdGenerator.nextId() else contact.id,
+            userId = currentUserId,
+            isSynced = false,
+            updatedAt = System.currentTimeMillis()
+        )
+        val returnedId = emergencyContactDao.insertOrUpdateContact(localContact)
+        val resolvedId = if (returnedId != -1L) returnedId else localContact.id
+        val savedContact = localContact.copy(id = resolvedId)
 
         if (currentUserId != "guest" && supabaseClient != null) {
             try {
@@ -82,6 +89,35 @@ class SecurityPlanRepository(
         }
     }
 
+    suspend fun syncUnsyncedData() = withContext(Dispatchers.IO) {
+        val currentUserId = supabaseClient?.auth?.currentUserOrNull()?.id
+            ?: supabaseClient?.auth?.currentSessionOrNull()?.user?.id
+            ?: return@withContext
+        if (currentUserId == "guest" || supabaseClient == null) return@withContext
+
+        val unsyncedPlans = securityPlanDao.getUnsyncedPlans()
+        for (plan in unsyncedPlans) {
+            try {
+                val toSync = plan.copy(userId = currentUserId)
+                supabaseClient.postgrest["security_plans"].upsert(toSync)
+                securityPlanDao.insertOrUpdateSecurityPlan(toSync.copy(isSynced = true))
+            } catch (e: Exception) {
+                Log.e("SecurityPlanRepository", "Error syncing unsynced SecurityPlan", e)
+            }
+        }
+
+        val unsyncedContacts = emergencyContactDao.getUnsyncedContacts()
+        for (contact in unsyncedContacts) {
+            try {
+                val toSync = contact.copy(userId = currentUserId)
+                supabaseClient.postgrest["emergency_contacts"].upsert(toSync)
+                emergencyContactDao.insertOrUpdateContact(toSync.copy(isSynced = true))
+            } catch (e: Exception) {
+                Log.e("SecurityPlanRepository", "Error syncing unsynced EmergencyContact", e)
+            }
+        }
+    }
+
     suspend fun fetchFromRemote() = withContext(Dispatchers.IO) {
         val currentUserId = supabaseClient?.auth?.currentUserOrNull()?.id
             ?: supabaseClient?.auth?.currentSessionOrNull()?.user?.id
@@ -92,17 +128,29 @@ class SecurityPlanRepository(
                 .select { filter { eq("user_id", currentUserId) } }
                 .decodeSingleOrNull<SecurityPlan>()
             if (remotePlan != null) {
-                securityPlanDao.insertOrUpdateSecurityPlan(remotePlan.copy(id = 1, isSynced = true))
-            }
-            val remoteContacts = supabaseClient.postgrest["emergency_contacts"]
-                .select { filter { eq("user_id", currentUserId) } }
-                .decodeList<EmergencyContact>()
-            for (contact in remoteContacts) {
-                emergencyContactDao.insertOrUpdateContact(contact.copy(isSynced = true))
+                val local = securityPlanDao.getSecurityPlanOnce()
+                if (local == null || local.userId != currentUserId || (local.isSynced && remotePlan.updatedAt >= local.updatedAt)) {
+                    securityPlanDao.insertOrUpdateSecurityPlan(remotePlan.copy(id = 1, isSynced = true))
+                }
             }
             Log.d("SecurityPlanRepository", "SecurityPlan fetched from Supabase for user: $currentUserId")
         } catch (e: Exception) {
             Log.e("SecurityPlanRepository", "Error fetching SecurityPlan from Supabase", e)
+        }
+
+        try {
+            val remoteContacts = supabaseClient.postgrest["emergency_contacts"]
+                .select { filter { eq("user_id", currentUserId) } }
+                .decodeList<EmergencyContact>()
+            for (contact in remoteContacts) {
+                val local = emergencyContactDao.getContactById(contact.id)
+                if (local == null || local.userId != currentUserId || (local.isSynced && contact.updatedAt >= local.updatedAt)) {
+                    emergencyContactDao.insertOrUpdateContact(contact.copy(isSynced = true))
+                }
+            }
+            Log.d("SecurityPlanRepository", "EmergencyContacts fetched from Supabase for user: $currentUserId")
+        } catch (e: Exception) {
+            Log.e("SecurityPlanRepository", "Error fetching EmergencyContacts from Supabase", e)
         }
     }
 }

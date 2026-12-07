@@ -61,11 +61,22 @@ fun ProfileScreen(
     val distractions = remember { mutableStateListOf<String>() }
     val reasonsToLive = remember { mutableStateListOf<String>() }
 
-    LaunchedEffect(profile, securityPlan, emergencyContacts) {
+    LaunchedEffect(profile) {
         patientName = profile?.patientName ?: ""
         patientPhone = profile?.patientPhone ?: ""
         pharmacyName = profile?.pharmacyName ?: ""
-        
+    }
+
+    LaunchedEffect(securityPlan) {
+        warningSigns.clear()
+        securityPlan?.warningSigns?.forEach { if (it.isNotBlank()) warningSigns.add(it) }
+        distractions.clear()
+        securityPlan?.distractions?.forEach { if (it.isNotBlank()) distractions.add(it) }
+        reasonsToLive.clear()
+        securityPlan?.reasonsToLive?.forEach { if (it.isNotBlank()) reasonsToLive.add(it) }
+    }
+
+    LaunchedEffect(emergencyContacts) {
         val psi = emergencyContacts.firstOrNull { it.role == "Psiquiatra" }
         psiquiatraName = psi?.name ?: ""
         psiquiatraPhone = psi?.phone ?: ""
@@ -77,13 +88,6 @@ fun ProfileScreen(
         val eme = emergencyContacts.firstOrNull { it.role == "Emergencia" }
         emergenciaName = eme?.name ?: ""
         emergenciaPhone = eme?.phone ?: ""
-        
-        warningSigns.clear()
-        securityPlan?.warningSigns?.forEach { if (it.isNotBlank()) warningSigns.add(it) }
-        distractions.clear()
-        securityPlan?.distractions?.forEach { if (it.isNotBlank()) distractions.add(it) }
-        reasonsToLive.clear()
-        securityPlan?.reasonsToLive?.forEach { if (it.isNotBlank()) reasonsToLive.add(it) }
     }
 
     val validatePhone: (String) -> Boolean = { it.isBlank() || (it.all { char -> char.isDigit() } && it.length >= 8) }
@@ -123,35 +127,44 @@ fun ProfileScreen(
                     }
                     phoneError = false
 
+                    val existingContactsSnapshot = emergencyContacts.toList()
                     val updatedProfile = UserProfile(
                         id = 1,
-                        patientName = patientName,
-                        patientPhone = patientPhone,
-                        doctorName = "",
-                        therapistName = "",
-                        pharmacyName = pharmacyName
+                        patientName = patientName.trim(),
+                        patientPhone = patientPhone.trim(),
+                        doctorName = psiquiatraName.trim(),
+                        therapistName = psicologoName.trim(),
+                        pharmacyName = pharmacyName.trim()
                     )
                     profileViewModel.saveUserProfile(updatedProfile)
 
                     val updatedPlan = SecurityPlan(
                         id = 1,
-                        warningSigns = warningSigns.toList(),
-                        distractions = distractions.toList(),
-                        reasonsToLive = reasonsToLive.toList()
+                        warningSigns = warningSigns.map { it.trim() }.filter { it.isNotBlank() },
+                        distractions = distractions.map { it.trim() }.filter { it.isNotBlank() },
+                        reasonsToLive = reasonsToLive.map { it.trim() }.filter { it.isNotBlank() },
+                        safeEnvironment = securityPlan?.safeEnvironment ?: emptyList()
                     )
                     securityViewModel.saveSecurityPlan(updatedPlan)
 
-                    val saveContact = { name: String, phone: String, role: String ->
-                        if (name.isNotBlank() || phone.isNotBlank()) {
+                    val saveOrDeleteContact = { name: String, phone: String, role: String ->
+                        val existingContact = existingContactsSnapshot.firstOrNull { it.role == role }
+                        val trimmedName = name.trim()
+                        val trimmedPhone = phone.trim()
+                        if (trimmedName.isNotBlank() || trimmedPhone.isNotBlank()) {
                             securityViewModel.saveEmergencyContact(EmergencyContact(
-                                id = emergencyContacts.firstOrNull { it.role == role }?.id ?: 0,
-                                name = name, phone = phone, role = role
+                                id = existingContact?.id ?: 0L,
+                                name = trimmedName,
+                                phone = trimmedPhone,
+                                role = role
                             ))
+                        } else if (existingContact != null) {
+                            securityViewModel.deleteEmergencyContact(existingContact)
                         }
                     }
-                    saveContact(psiquiatraName, psiquiatraPhone, "Psiquiatra")
-                    saveContact(psicologoName, psicologoPhone, "Psicólogo")
-                    saveContact(emergenciaName, emergenciaPhone, "Emergencia")
+                    saveOrDeleteContact(psiquiatraName, psiquiatraPhone, "Psiquiatra")
+                    saveOrDeleteContact(psicologoName, psicologoPhone, "Psicólogo")
+                    saveOrDeleteContact(emergenciaName, emergenciaPhone, "Emergencia")
 
                     scope.launch { snackbarHostState.showSnackbar("¡Configuración guardada con éxito!") }
                 },

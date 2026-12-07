@@ -95,6 +95,7 @@ CREATE TABLE IF NOT EXISTS emergency_contacts (
 CREATE INDEX IF NOT EXISTS idx_daily_records_user_date ON daily_records (user_id, date);
 CREATE INDEX IF NOT EXISTS idx_medications_user ON medications (user_id);
 CREATE INDEX IF NOT EXISTS idx_medication_logs_user_date ON medication_logs (user_id, daily_record_date);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_medication_logs_unique_user_date_med ON medication_logs (user_id, daily_record_date, medication_id);
 CREATE INDEX IF NOT EXISTS idx_emergency_contacts_user ON emergency_contacts (user_id);
 
 -- ==============================================================================

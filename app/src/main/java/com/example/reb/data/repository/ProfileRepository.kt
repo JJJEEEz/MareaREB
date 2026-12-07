@@ -19,6 +19,10 @@ class ProfileRepository(
         return userProfileDao.getUserProfile()
     }
 
+    suspend fun getUserProfileOnce(): UserProfile? = withContext(Dispatchers.IO) {
+        userProfileDao.getUserProfileOnce()
+    }
+
     suspend fun saveUserProfile(profile: UserProfile) = withContext(Dispatchers.IO) {
         val currentUserId = supabaseClient?.auth?.currentUserOrNull()?.id
             ?: supabaseClient?.auth?.currentSessionOrNull()?.user?.id
@@ -37,6 +41,25 @@ class ProfileRepository(
         }
     }
 
+    suspend fun syncUnsyncedData() = withContext(Dispatchers.IO) {
+        val currentUserId = supabaseClient?.auth?.currentUserOrNull()?.id
+            ?: supabaseClient?.auth?.currentSessionOrNull()?.user?.id
+            ?: return@withContext
+        if (currentUserId == "guest" || supabaseClient == null) return@withContext
+
+        val unsyncedProfiles = userProfileDao.getUnsyncedProfiles()
+        for (profile in unsyncedProfiles) {
+            try {
+                val toSync = profile.copy(userId = currentUserId)
+                supabaseClient.postgrest["user_profiles"].upsert(toSync)
+                userProfileDao.insertOrUpdateProfile(toSync.copy(isSynced = true))
+                Log.d("ProfileRepository", "Synced unsynced profile for user: $currentUserId")
+            } catch (e: Exception) {
+                Log.e("ProfileRepository", "Error syncing unsynced profile", e)
+            }
+        }
+    }
+
     suspend fun fetchFromRemote() = withContext(Dispatchers.IO) {
         val currentUserId = supabaseClient?.auth?.currentUserOrNull()?.id
             ?: supabaseClient?.auth?.currentSessionOrNull()?.user?.id
@@ -47,8 +70,11 @@ class ProfileRepository(
                 .select { filter { eq("user_id", currentUserId) } }
                 .decodeSingleOrNull<UserProfile>()
             if (remoteProfile != null) {
-                userProfileDao.insertOrUpdateProfile(remoteProfile.copy(id = 1, isSynced = true))
-                Log.d("ProfileRepository", "Profile fetched from Supabase for user: $currentUserId")
+                val local = userProfileDao.getUserProfileOnce()
+                if (local == null || local.userId != currentUserId || (local.isSynced && remoteProfile.updatedAt >= local.updatedAt)) {
+                    userProfileDao.insertOrUpdateProfile(remoteProfile.copy(id = 1, isSynced = true))
+                    Log.d("ProfileRepository", "Profile fetched from Supabase for user: $currentUserId")
+                }
             }
         } catch (e: Exception) {
             Log.e("ProfileRepository", "Error fetching profile from Supabase", e)

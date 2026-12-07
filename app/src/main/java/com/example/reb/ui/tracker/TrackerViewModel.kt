@@ -35,6 +35,7 @@ class TrackerViewModel(
 ) : ViewModel() {
 
     private val _selectedDate = MutableStateFlow(LocalDate.now().toString())
+    private val _activeUserId = MutableStateFlow("guest")
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing
 
@@ -46,9 +47,14 @@ class TrackerViewModel(
         // Remote fetch and synchronization is managed globally in MainActivity
     }
 
+    fun setActiveUser(userId: String) {
+        _activeUserId.value = userId
+    }
+
     private val _dataFlow = combine(
         _selectedDate,
-        _selectedDate.flatMapLatest { date -> repository.getDailyRecord(date) },
+        combine(_selectedDate, _activeUserId) { d, u -> d to u }
+            .flatMapLatest { (date, uid) -> repository.getDailyRecord(date, uid) },
         repository.getAllMedications(),
         _selectedDate.flatMapLatest { date -> repository.getMedicationLogs(date) }
     ) { date, record, meds, logs ->
@@ -75,7 +81,9 @@ class TrackerViewModel(
         initialValue = TrackerUiState(isInitialLoaded = false)
     )
 
-    val allRecordsFlow: Flow<List<DailyRecord>> = repository.getAllDailyRecords()
+    val allRecordsFlow: Flow<List<DailyRecord>> = _activeUserId.flatMapLatest { uid ->
+        repository.getAllDailyRecords(uid)
+    }
     val allMedicationLogsFlow: Flow<List<MedicationLog>> = repository.getAllMedicationLogs()
 
     suspend fun getAllRecordsOnce(): List<DailyRecord> = repository.getAllDailyRecordsOnce()

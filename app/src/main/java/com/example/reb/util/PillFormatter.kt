@@ -126,7 +126,7 @@ object PillFormatter {
         // Standard decimal (single dot, no slashes, no IP addresses)
         if (trimmed.count { it == '.' } <= 1 && !trimmed.contains('/')) {
             trimmed.toDoubleOrNull()?.let {
-                if (it in 0.05..50.0) return round(it * 100.0) / 100.0
+                if (it == 0.0 || it in 0.05..50.0) return round(it * 100.0) / 100.0
             }
         }
 

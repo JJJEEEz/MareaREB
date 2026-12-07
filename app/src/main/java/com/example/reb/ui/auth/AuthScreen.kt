@@ -288,11 +288,19 @@ fun AuthScreen(
                             )
                         }
 
-                        // General Error Message
+                        // General Error / Success Messages
                         uiState.errorMessage?.let { error ->
                             Text(
                                 text = error,
                                 color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(vertical = 4.dp)
+                            )
+                        }
+                        uiState.successMessage?.let { msg ->
+                            Text(
+                                text = msg,
+                                color = MaterialTheme.colorScheme.primary,
                                 style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.padding(vertical = 4.dp)
                             )

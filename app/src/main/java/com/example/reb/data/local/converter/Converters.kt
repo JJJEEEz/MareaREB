@@ -15,7 +15,11 @@ class Converters {
 
     @TypeConverter
     fun toMoodLevel(value: String): MoodLevel {
-        return MoodLevel.valueOf(value)
+        return try {
+            MoodLevel.valueOf(value)
+        } catch (_: Exception) {
+            MoodLevel.ESTABLE
+        }
     }
 
     // --- List<String> Converter ---
@@ -26,6 +30,11 @@ class Converters {
 
     @TypeConverter
     fun toStringList(value: String?): List<String>? {
-        return if (value.isNullOrBlank()) emptyList() else Json.decodeFromString(value)
+        if (value.isNullOrBlank()) return emptyList()
+        return try {
+            Json.decodeFromString(value)
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 }

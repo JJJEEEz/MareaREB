@@ -1,0 +1,43 @@
+name: Supabase Keep-Alive
+
+on:
+  schedule:
+    # Run every 3 days at 12:00 UTC to keep free-tier Supabase active (pauses after 7 days of inactivity)
+    - cron: '0 12 */3 * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    name: Ping Supabase REST API
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Validate required secrets
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SUPABASE_URL:-}" ] || [ -z "${SUPABASE_ANON_KEY:-}" ]; then
+            echo "::error::Missing SUPABASE_URL or SUPABASE_ANON_KEY repository secrets."
+            exit 1
+          fi
+
+      - name: Ping Supabase PostgREST endpoint
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          set -euo pipefail
+          ENDPOINT="${SUPABASE_URL%/}/rest/v1/medications?select=id&limit=1"
+          HTTP_STATUS=$(curl -sS -o /tmp/supabase_ping_response.txt -w "%{http_code}" \
+            -H "apikey: ${SUPABASE_ANON_KEY}" \
+            -H "Authorization: Bearer ${SUPABASE_ANON_KEY}" \
+            "$ENDPOINT")
+          echo "Supabase keep-alive HTTP status: ${HTTP_STATUS}"
+          if [ "$HTTP_STATUS" -ne 200 ]; then
+            echo "::error::Supabase keep-alive failed with HTTP ${HTTP_STATUS}"
+            cat /tmp/supabase_ping_response.txt || true
+            exit 1
+          fi
+          rm -f /tmp/supabase_ping_response.txt

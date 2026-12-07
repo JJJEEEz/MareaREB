@@ -233,17 +233,27 @@ class IncrementMedicationCallback : ActionCallback {
             "guest"
         }
 
-        val log = MedicationLog(
-            userId = currentUserId,
-            dailyRecordDate = today,
-            medicationId = medId,
-            pillsTaken = newTaken,
-            isSynced = false,
-            updatedAt = System.currentTimeMillis()
-        )
+        val existing = db.medicationLogDao().getLogByDateAndMedication(today, medId)
+        val log = if (existing != null) {
+            existing.copy(
+                pillsTaken = newTaken,
+                isSynced = false,
+                updatedAt = System.currentTimeMillis()
+            )
+        } else {
+            MedicationLog(
+                userId = currentUserId,
+                dailyRecordDate = today,
+                medicationId = medId,
+                pillsTaken = newTaken,
+                isSynced = false,
+                updatedAt = System.currentTimeMillis()
+            )
+        }
         // 1. Local SQLite update (triggers Room reactive emission)
-        val id = db.medicationLogDao().insertOrUpdateLog(log)
-        val localLog = log.copy(id = id)
+        val returnedId = db.medicationLogDao().insertOrUpdateLog(log)
+        val resolvedId = if (returnedId != -1L) returnedId else log.id
+        val localLog = log.copy(id = resolvedId)
 
         // 2. Explicit Glance update notification
         MedicationWidget().update(context, glanceId)
