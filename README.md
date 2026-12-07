@@ -35,7 +35,7 @@ Sin embargo, llevar una hoja de papel todos los días en la vida real tiene gran
 ## ✨ Características Principales
 
 ### 📅 1. Registro Diario del Estado de Ánimo
-- **Escala Clínica Estandarizada**: Clasificación de 7 niveles de ánimo (Manía Severa, Moderada, Leve, Estable, Depresión Leve, Moderada, Severa) con distintivo de manía irritable/mixta.
+- **Escala Clínica Estandarizada**: Clasificación de 9 niveles de ánimo (Manía Severa, Marcada, Moderada, Leve/Hipomanía, Estable, Depresión Leve, Moderada, Marcada, Severa) con distintivo de manía irritable/mixta.
 - **Horas de Sueño**: Monitorización del descanso diario, fundamental en la estabilidad anímica.
 - **Fluctuaciones ("Olas de Marea")**: Contador rápido de oscilaciones emocionales en el transcurso del día con controles táctiles de suma y resta (+1 / -1).
 - **Salud Física y Ciclo**: Registro de peso corporal (kg) y control del período menstrual.
@@ -167,7 +167,7 @@ However, carrying a paper chart every single day presents significant challenges
 ### ✨ Key Features
 
 #### 📅 1. Daily Mood Tracking
-- **Standardized Clinical Scale**: 7-level mood classification (Severe Mania, Marked Mania, Moderate Mania, Mild/Hypomania, Stable Euthymia, Mild Depression, Moderate Depression, Marked Depression, Severe Depression) with an irritable/mixed mania toggle.
+- **Standardized Clinical Scale**: 9-level mood classification (Severe Mania, Marked Mania, Moderate Mania, Mild/Hypomania, Stable Euthymia, Mild Depression, Moderate Depression, Marked Depression, Severe Depression) with an irritable/mixed mania toggle.
 - **Sleep Duration**: Daily rest tracking, an essential pillar of mood stability.
 - **Emotional Fluctuations ("Tidal Waves")**: Quick counter for mood shifts throughout the day with intuitive increment/decrement buttons (+1 / -1).
 - **Physical Health & Menstrual Cycle**: Body weight tracking (kg) and menstrual cycle logging.

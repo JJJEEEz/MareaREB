@@ -1,5 +1,6 @@
 package com.example.reb.service
 
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Canvas
@@ -9,6 +10,7 @@ import android.graphics.RectF
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import android.os.Environment
+import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import com.example.reb.data.local.entity.DailyRecord
 import com.example.reb.data.local.entity.Medication
@@ -40,54 +42,16 @@ class PdfExportService(private val context: Context) {
         drawCalendarPage(page1.canvas, profile, records, medications, medicationLogs, yearMonth, monthYearFormatted)
         pdfDocument.finishPage(page1)
 
-        // Page 2: Clinical Notes and Profile Configuration Annex
+        // Page 2+: Clinical Notes and Profile Configuration Annex
         val targetPrefix = String.format(Locale.US, "%04d-%02d", yearMonth.year, yearMonth.monthValue)
         val commentsRecords = records.filter { it.date.startsWith(targetPrefix) && !it.additionalComments.isNullOrBlank() }
         if (commentsRecords.isNotEmpty() || profile != null) {
-            val pageInfo2 = PdfDocument.PageInfo.Builder(595, 842, 2).create() // A4 Portrait
-            val page2 = pdfDocument.startPage(pageInfo2)
-            drawCommentsPage(page2.canvas, profile, commentsRecords, monthYearFormatted)
-            pdfDocument.finishPage(page2)
+            addCommentsPages(pdfDocument, 2, profile, commentsRecords, monthYearFormatted, showEmptyState = true)
         }
 
         val safeMonthYear = monthYearFormatted.replace(" ", "_")
         val fileName = "Registro_Clinico_$safeMonthYear.pdf"
-
-        // Save PDF to the public Downloads directory
-        var destinationFile: File? = null
-        try {
-            val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            if (downloadsDir.exists() || downloadsDir.mkdirs()) {
-                destinationFile = File(downloadsDir, fileName)
-            }
-        } catch (_: Exception) {}
-
-        if (destinationFile == null) {
-            destinationFile = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.getExternalFilesDir(null), fileName)
-        }
-
-        return try {
-            pdfDocument.writeTo(FileOutputStream(destinationFile))
-            pdfDocument.close()
-
-            // Accessible copy for FileProvider
-            val providerFile = File(context.getExternalFilesDir(null), fileName)
-            if (destinationFile.absolutePath != providerFile.absolutePath) {
-                destinationFile.copyTo(providerFile, overwrite = true)
-            }
-
-            val uri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.provider",
-                providerFile
-            )
-
-            Pair(destinationFile, uri)
-        } catch (e: Exception) {
-            e.printStackTrace()
-            pdfDocument.close()
-            null
-        }
+        return savePdfDocument(pdfDocument, fileName)
     }
 
     fun generateHistoricalPdf(
@@ -120,51 +84,68 @@ class PdfExportService(private val context: Context) {
             drawCalendarPage(page1.canvas, profile, records, medications, medicationLogs, ym, monthYearFormatted)
             pdfDocument.finishPage(page1)
 
-            // Monthly Clinical Comments Page (if any comments exist)
+            // Monthly Clinical Comments Page(s) (if any comments exist)
             val targetPrefix = String.format(Locale.US, "%04d-%02d", ym.year, ym.monthValue)
             val commentsRecords = records.filter { it.date.startsWith(targetPrefix) && !it.additionalComments.isNullOrBlank() }
             if (commentsRecords.isNotEmpty()) {
-                val pageInfo2 = PdfDocument.PageInfo.Builder(595, 842, pageIndex++).create() // A4 Portrait
-                val page2 = pdfDocument.startPage(pageInfo2)
-                drawCommentsPage(page2.canvas, profile, commentsRecords, monthYearFormatted)
-                pdfDocument.finishPage(page2)
+                pageIndex = addCommentsPages(pdfDocument, pageIndex, profile, commentsRecords, monthYearFormatted, showEmptyState = false)
             }
         }
 
         val fileName = "Registro_Clinico_Historico_Completo.pdf"
+        return savePdfDocument(pdfDocument, fileName)
+    }
 
-        var destinationFile: File? = null
-        try {
-            val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            if (downloadsDir.exists() || downloadsDir.mkdirs()) {
-                destinationFile = File(downloadsDir, fileName)
-            }
-        } catch (_: Exception) {}
-
-        if (destinationFile == null) {
-            destinationFile = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.getExternalFilesDir(null), fileName)
-        }
-
+    private fun savePdfDocument(pdfDocument: PdfDocument, fileName: String): Pair<File, Uri>? {
+        val baseDir = context.getExternalFilesDir(null) ?: context.filesDir
+        val appFile = File(baseDir, fileName)
         return try {
-            pdfDocument.writeTo(FileOutputStream(destinationFile))
-            pdfDocument.close()
-
-            val providerFile = File(context.getExternalFilesDir(null), fileName)
-            if (destinationFile.absolutePath != providerFile.absolutePath) {
-                destinationFile.copyTo(providerFile, overwrite = true)
+            FileOutputStream(appFile).use { out ->
+                pdfDocument.writeTo(out)
             }
-
+            copyToPublicDownloads(appFile, fileName)
             val uri = FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.provider",
-                providerFile
+                appFile
             )
-
-            Pair(destinationFile, uri)
+            Pair(appFile, uri)
         } catch (e: Exception) {
             e.printStackTrace()
-            pdfDocument.close()
             null
+        } finally {
+            try {
+                pdfDocument.close()
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun copyToPublicDownloads(sourceFile: File, fileName: String) {
+        try {
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(MediaStore.Downloads.MIME_TYPE, "application/pdf")
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return
+            try {
+                resolver.openOutputStream(itemUri)?.use { out ->
+                    sourceFile.inputStream().use { input ->
+                        input.copyTo(out)
+                    }
+                }
+                val doneValues = ContentValues().apply {
+                    put(MediaStore.Downloads.IS_PENDING, 0)
+                }
+                resolver.update(itemUri, doneValues, null, null)
+            } catch (e: Exception) {
+                resolver.delete(itemUri, null, null)
+                throw e
+            }
+        } catch (_: Exception) {
+            // Best-effort copy to public Downloads; FileProvider URI from app-private storage still succeeds.
         }
     }
 
@@ -277,12 +258,17 @@ class PdfExportService(private val context: Context) {
             }
         }
 
-        // 3. Table Layout Geometry Coordinates
+        // 3. Table Layout Geometry Coordinates (scales rowHeight dynamically for many medications)
+        val medList = medications.ifEmpty {
+            listOf(Medication(name = "Medicamento Habitual", dailyDose = "1 dosis", targetPillsPerDay = 1.0))
+        }
         val startX = 30f
         val startY = 94f
         val labelWidth = 260f
         val dayWidth = 28f
-        val rowHeight = 22f
+        val totalRows = 18 + medList.size
+        val rowHeight = minOf(22f, 712f / totalRows)
+        val textBaselineOffset = rowHeight * 0.68f
         val totalTableWidth = labelWidth + (31 * dayWidth)
         val endX = startX + totalTableWidth
 
@@ -293,9 +279,9 @@ class PdfExportService(private val context: Context) {
         paint.color = tealHeaderColor
         canvas.drawRect(RectF(startX, startY, startX + labelWidth, startY + rowHeight), paint)
         paint.color = Color.WHITE
-        paint.textSize = 10f
+        paint.textSize = if (rowHeight < 18f) 8.5f else 10f
         paint.isFakeBoldText = true
-        canvas.drawText("PARÁMETRO / DÍAS DEL MES", startX + 8f, startY + 15f, paint)
+        canvas.drawText("PARÁMETRO / DÍAS DEL MES", startX + 8f, startY + textBaselineOffset, paint)
 
         for (day in 1..31) {
             val cellLeft = startX + labelWidth + (day - 1) * dayWidth
@@ -303,7 +289,7 @@ class PdfExportService(private val context: Context) {
             paint.color = if (isOutOfMonth) Color.parseColor("#006064") else tealHeaderColor
             canvas.drawRect(RectF(cellLeft, startY, cellLeft + dayWidth, startY + rowHeight), paint)
             paint.color = if (isOutOfMonth) Color.LTGRAY else Color.WHITE
-            canvas.drawText(day.toString(), cellLeft + (if (day < 10) 9f else 5f), startY + 15f, paint)
+            canvas.drawText(day.toString(), cellLeft + (if (day < 10) 9f else 5f), startY + textBaselineOffset, paint)
         }
 
         var currentY = startY + rowHeight
@@ -313,24 +299,20 @@ class PdfExportService(private val context: Context) {
         paint.color = coralHeaderColor
         canvas.drawRect(RectF(startX, currentY, endX, currentY + rowHeight), paint)
         paint.color = Color.WHITE
-        paint.textSize = 10f
+        paint.textSize = if (rowHeight < 18f) 8.5f else 10f
         paint.isFakeBoldText = true
-        canvas.drawText("MEDICAMENTO - (DOSIS DIARIA) [TABLETAS DIARIAS]", startX + 8f, currentY + 15f, paint)
+        canvas.drawText("MEDICAMENTO - (DOSIS DIARIA) [TABLETAS DIARIAS]", startX + 8f, currentY + textBaselineOffset, paint)
         currentY += rowHeight
         rowYPositions.add(currentY)
-
-        val medList = medications.ifEmpty {
-            listOf(Medication(name = "Medicamento Habitual", dailyDose = "1 dosis", targetPillsPerDay = 1.0))
-        }
 
         medList.forEachIndexed { index, med ->
             paint.color = if (index % 2 == 0) Color.WHITE else Color.parseColor("#F9FBE7")
             canvas.drawRect(RectF(startX, currentY, startX + labelWidth, currentY + rowHeight), paint)
             paint.color = Color.parseColor("#1B1C15")
             paint.isFakeBoldText = false
-            paint.textSize = 9f
+            paint.textSize = if (rowHeight < 18f) 8f else 9f
             val medLabel = "${med.name} - (${med.dailyDose}) [${PillFormatter.format(med.targetPillsPerDay)} past/día]"
-            canvas.drawText(medLabel.take(48), startX + 8f, currentY + 15f, paint)
+            canvas.drawText(medLabel.take(48), startX + 8f, currentY + textBaselineOffset, paint)
 
             for (day in 1..31) {
                 val cellLeft = startX + labelWidth + (day - 1) * dayWidth
@@ -346,7 +328,7 @@ class PdfExportService(private val context: Context) {
                         paint.isFakeBoldText = true
                         val compactPill = PillFormatter.formatCompact(log.pillsTaken)
                         val textOffset = if (compactPill.length > 1) 5f else 8f
-                        canvas.drawText(compactPill, cellLeft + textOffset, currentY + 15f, paint)
+                        canvas.drawText(compactPill, cellLeft + textOffset, currentY + textBaselineOffset, paint)
                     }
                 }
             }
@@ -359,8 +341,8 @@ class PdfExportService(private val context: Context) {
         canvas.drawRect(RectF(startX, currentY, startX + labelWidth, currentY + rowHeight), paint)
         paint.color = Color.WHITE
         paint.isFakeBoldText = true
-        paint.textSize = 10f
-        canvas.drawText("HORAS DE SUEÑO", startX + 8f, currentY + 15f, paint)
+        paint.textSize = if (rowHeight < 18f) 8.5f else 10f
+        canvas.drawText("HORAS DE SUEÑO", startX + 8f, currentY + textBaselineOffset, paint)
 
         for (day in 1..31) {
             val cellLeft = startX + labelWidth + (day - 1) * dayWidth
@@ -374,7 +356,7 @@ class PdfExportService(private val context: Context) {
                 if (record?.sleepHours != null) {
                     paint.color = Color.parseColor("#0D47A1")
                     paint.isFakeBoldText = true
-                    canvas.drawText(record.sleepHours.toString(), cellLeft + 8f, currentY + 15f, paint)
+                    canvas.drawText(record.sleepHours.toString(), cellLeft + 8f, currentY + textBaselineOffset, paint)
                 }
             }
         }
@@ -393,8 +375,8 @@ class PdfExportService(private val context: Context) {
         canvas.drawRect(RectF(startX, currentY, endX, currentY + rowHeight), paint)
         paint.color = Color.WHITE
         paint.isFakeBoldText = true
-        paint.textSize = 10f
-        canvas.drawText("MANÍA / HIPOMANÍA", startX + 8f, currentY + 15f, paint)
+        paint.textSize = if (rowHeight < 18f) 8.5f else 10f
+        canvas.drawText("MANÍA / HIPOMANÍA", startX + 8f, currentY + textBaselineOffset, paint)
         currentY += rowHeight
         rowYPositions.add(currentY)
 
@@ -403,8 +385,8 @@ class PdfExportService(private val context: Context) {
             canvas.drawRect(RectF(startX, currentY, startX + labelWidth, currentY + rowHeight), paint)
             paint.color = Color.parseColor("#B71C1C")
             paint.isFakeBoldText = false
-            paint.textSize = 9f
-            canvas.drawText(levelLabel, startX + 16f, currentY + 15f, paint)
+            paint.textSize = if (rowHeight < 18f) 8f else 9f
+            canvas.drawText(levelLabel, startX + 16f, currentY + textBaselineOffset, paint)
 
             for (day in 1..31) {
                 val cellLeft = startX + labelWidth + (day - 1) * dayWidth
@@ -418,7 +400,7 @@ class PdfExportService(private val context: Context) {
                     if (record != null && record.moodLevel == levelEnum) {
                         paint.color = Color.parseColor("#D50000")
                         paint.isFakeBoldText = true
-                        canvas.drawText("X", cellLeft + 9f, currentY + 15f, paint)
+                        canvas.drawText("X", cellLeft + 9f, currentY + textBaselineOffset, paint)
                     }
                 }
             }
@@ -431,8 +413,8 @@ class PdfExportService(private val context: Context) {
         canvas.drawRect(RectF(startX, currentY, startX + labelWidth, currentY + rowHeight), paint)
         paint.color = Color.WHITE
         paint.isFakeBoldText = true
-        paint.textSize = 10f
-        canvas.drawText("ÁNIMO ESTABLE", startX + 8f, currentY + 15f, paint)
+        paint.textSize = if (rowHeight < 18f) 8.5f else 10f
+        canvas.drawText("ÁNIMO ESTABLE", startX + 8f, currentY + textBaselineOffset, paint)
 
         for (day in 1..31) {
             val cellLeft = startX + labelWidth + (day - 1) * dayWidth
@@ -446,7 +428,7 @@ class PdfExportService(private val context: Context) {
                 if (record != null && record.moodLevel == MoodLevel.ESTABLE) {
                     paint.color = Color.parseColor("#2E7D32")
                     paint.isFakeBoldText = true
-                    canvas.drawText("X", cellLeft + 9f, currentY + 15f, paint)
+                    canvas.drawText("X", cellLeft + 9f, currentY + textBaselineOffset, paint)
                 }
             }
         }
@@ -465,8 +447,8 @@ class PdfExportService(private val context: Context) {
         canvas.drawRect(RectF(startX, currentY, endX, currentY + rowHeight), paint)
         paint.color = Color.WHITE
         paint.isFakeBoldText = true
-        paint.textSize = 10f
-        canvas.drawText("DEPRESIÓN", startX + 8f, currentY + 15f, paint)
+        paint.textSize = if (rowHeight < 18f) 8.5f else 10f
+        canvas.drawText("DEPRESIÓN", startX + 8f, currentY + textBaselineOffset, paint)
         currentY += rowHeight
         rowYPositions.add(currentY)
 
@@ -475,8 +457,8 @@ class PdfExportService(private val context: Context) {
             canvas.drawRect(RectF(startX, currentY, startX + labelWidth, currentY + rowHeight), paint)
             paint.color = Color.parseColor("#006064")
             paint.isFakeBoldText = false
-            paint.textSize = 9f
-            canvas.drawText(levelLabel, startX + 16f, currentY + 15f, paint)
+            paint.textSize = if (rowHeight < 18f) 8f else 9f
+            canvas.drawText(levelLabel, startX + 16f, currentY + textBaselineOffset, paint)
 
             for (day in 1..31) {
                 val cellLeft = startX + labelWidth + (day - 1) * dayWidth
@@ -490,7 +472,7 @@ class PdfExportService(private val context: Context) {
                     if (record != null && record.moodLevel == levelEnum) {
                         paint.color = Color.parseColor("#01579B")
                         paint.isFakeBoldText = true
-                        canvas.drawText("X", cellLeft + 9f, currentY + 15f, paint)
+                        canvas.drawText("X", cellLeft + 9f, currentY + textBaselineOffset, paint)
                     }
                 }
             }
@@ -511,8 +493,8 @@ class PdfExportService(private val context: Context) {
             canvas.drawRect(RectF(startX, currentY, startX + labelWidth, currentY + rowHeight), paint)
             paint.color = Color.WHITE
             paint.isFakeBoldText = true
-            paint.textSize = 9f
-            canvas.drawText(rowName, startX + 8f, currentY + 15f, paint)
+            paint.textSize = if (rowHeight < 18f) 8f else 9f
+            canvas.drawText(rowName, startX + 8f, currentY + textBaselineOffset, paint)
 
             for (day in 1..31) {
                 val cellLeft = startX + labelWidth + (day - 1) * dayWidth
@@ -526,7 +508,7 @@ class PdfExportService(private val context: Context) {
                     if (record != null) {
                         paint.color = Color.BLACK
                         paint.isFakeBoldText = false
-                        paint.textSize = 9f
+                        paint.textSize = if (rowHeight < 18f) 8f else 9f
                         val textToDraw = when (rowName) {
                             "MANÍA IRRITABLE (✓)" -> if (record.irritableMania == true) "✓" else ""
                             "NÚMERO DE FLUCTUACIONES/DÍA" -> if ((record.moodFluctuations ?: 0) > 0) record.moodFluctuations.toString() else ""
@@ -535,7 +517,7 @@ class PdfExportService(private val context: Context) {
                             else -> ""
                         }
                         if (textToDraw.isNotEmpty()) {
-                            canvas.drawText(textToDraw, cellLeft + (if (textToDraw.length > 1) 4f else 8f), currentY + 15f, paint)
+                            canvas.drawText(textToDraw, cellLeft + (if (textToDraw.length > 1) 4f else 8f), currentY + textBaselineOffset, paint)
                         }
                     }
                 }
@@ -581,24 +563,27 @@ class PdfExportService(private val context: Context) {
         canvas.drawText("[X] Nivel de Ánimo Registrado    •    [✓] Marcador Positivo (Manía Irritable / Período Menstrual)    •    Tabletas: Tomas registradas", startX + 76f, legendY, paint)
     }
 
-    private fun drawCommentsPage(
+    private fun drawCommentsHeader(
         canvas: Canvas,
         profile: UserProfile?,
-        commentsRecords: List<DailyRecord>,
-        monthYear: String
-    ) {
+        monthYear: String,
+        continuation: Boolean
+    ): Float {
         val paint = Paint().apply { isAntiAlias = true }
 
-        // Header banner
         paint.color = Color.parseColor("#00695C")
         canvas.drawRoundRect(RectF(30f, 25f, 565f, 65f), 8f, 8f, paint)
 
         paint.color = Color.WHITE
         paint.textSize = 14f
         paint.isFakeBoldText = true
-        canvas.drawText("REB • NOTAS CLÍNICAS Y OBSERVACIONES DIARIAS", 45f, 50f, paint)
+        val title = if (continuation) "REB • NOTAS CLÍNICAS (CONTINUACIÓN)" else "REB • NOTAS CLÍNICAS Y OBSERVACIONES DIARIAS"
+        canvas.drawText(title, 45f, 50f, paint)
 
-        // Patient Card (omitting unspecified values)
+        if (continuation) {
+            return 85f
+        }
+
         val patientName = profile?.patientName?.trim()?.takeIf { it.isNotEmpty() }
         val doctorName = profile?.doctorName?.trim()?.takeIf { it.isNotEmpty() }
         val therapistName = profile?.therapistName?.trim()?.takeIf { it.isNotEmpty() }
@@ -627,45 +612,72 @@ class PdfExportService(private val context: Context) {
             val singleLine = if (line1.isNotEmpty()) line1 else line2
             canvas.drawText(singleLine, 42f, 102f, paint)
         }
+        return 140f
+    }
 
-        var y = 140f
-        paint.textSize = 10f
+    private fun addCommentsPages(
+        pdfDocument: PdfDocument,
+        startPageNumber: Int,
+        profile: UserProfile?,
+        commentsRecords: List<DailyRecord>,
+        monthYear: String,
+        showEmptyState: Boolean
+    ): Int {
+        var pageNumber = startPageNumber
+        val sortedRecords = commentsRecords
+            .filter { !it.additionalComments.isNullOrBlank() }
+            .sortedBy { it.date }
 
-        if (commentsRecords.isEmpty()) {
-            paint.color = Color.GRAY
-            canvas.drawText("No se registraron notas adicionales en este período.", 45f, y, paint)
-            return
+        if (sortedRecords.isEmpty()) {
+            if (showEmptyState) {
+                val pageInfo = PdfDocument.PageInfo.Builder(595, 842, pageNumber++).create()
+                val page = pdfDocument.startPage(pageInfo)
+                drawCommentsHeader(page.canvas, profile, monthYear, continuation = false)
+                val emptyPaint = Paint().apply {
+                    isAntiAlias = true
+                    color = Color.GRAY
+                    textSize = 10f
+                }
+                page.canvas.drawText("No se registraron notas adicionales en este período.", 45f, 140f, emptyPaint)
+                pdfDocument.finishPage(page)
+            }
+            return pageNumber
         }
 
-        commentsRecords.forEach { record ->
-            if (y > 780f) return@forEach
+        val paint = Paint().apply { isAntiAlias = true }
+        val cardLeft = 35f
+        val cardRight = 560f
+        val maxTextWidth = cardRight - cardLeft - 100f
 
-            val commentText = record.additionalComments?.trim() ?: ""
-            if (commentText.isBlank()) return@forEach
+        var currentPage = pdfDocument.startPage(PdfDocument.PageInfo.Builder(595, 842, pageNumber++).create())
+        var y = drawCommentsHeader(currentPage.canvas, profile, monthYear, continuation = false)
 
-            // Note Card Container
-            val cardLeft = 35f
-            val cardRight = 560f
-            
-            // Measure lines for dynamic height calculation
-            val maxTextWidth = cardRight - cardLeft - 100f
+        for (record in sortedRecords) {
+            val commentText = record.additionalComments?.trim() ?: continue
+            if (commentText.isBlank()) continue
+
+            paint.textSize = 9.5f
+            paint.isFakeBoldText = false
             val lines = splitTextIntoLines(commentText, maxTextWidth, paint)
             val cardHeight = maxOf(34f, 18f + lines.size * 14f)
 
-            if (y + cardHeight > 810f) return@forEach
+            if (y + cardHeight > 800f) {
+                pdfDocument.finishPage(currentPage)
+                currentPage = pdfDocument.startPage(PdfDocument.PageInfo.Builder(595, 842, pageNumber++).create())
+                y = drawCommentsHeader(currentPage.canvas, profile, monthYear, continuation = true)
+            }
 
-            // Card background
+            val canvas = currentPage.canvas
+            paint.style = Paint.Style.FILL
             paint.color = Color.parseColor("#FAFAFA")
             canvas.drawRoundRect(RectF(cardLeft, y, cardRight, y + cardHeight), 6f, 6f, paint)
-            
-            // Subtle card border
+
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = 0.8f
             paint.color = Color.parseColor("#CFD8DC")
             canvas.drawRoundRect(RectF(cardLeft, y, cardRight, y + cardHeight), 6f, 6f, paint)
             paint.style = Paint.Style.FILL
 
-            // Date badge
             paint.color = Color.parseColor("#00897B")
             canvas.drawRoundRect(RectF(cardLeft + 8f, y + 8f, cardLeft + 88f, y + 26f), 4f, 4f, paint)
             paint.color = Color.WHITE
@@ -673,7 +685,6 @@ class PdfExportService(private val context: Context) {
             paint.textSize = 9f
             canvas.drawText(record.date, cardLeft + 14f, y + 20f, paint)
 
-            // Wrapped comment content
             paint.color = Color.parseColor("#212121")
             paint.isFakeBoldText = false
             paint.textSize = 9.5f
@@ -685,26 +696,48 @@ class PdfExportService(private val context: Context) {
 
             y += cardHeight + 10f
         }
+
+        pdfDocument.finishPage(currentPage)
+        return pageNumber
     }
 
     private fun splitTextIntoLines(text: String, maxWidth: Float, paint: Paint): List<String> {
-        val words = text.split(" ")
         val lines = mutableListOf<String>()
-        var currentLine = StringBuilder()
-
-        for (word in words) {
-            val potentialLine = if (currentLine.isEmpty()) word else "$currentLine $word"
-            if (paint.measureText(potentialLine) <= maxWidth) {
-                currentLine = StringBuilder(potentialLine)
-            } else {
-                if (currentLine.isNotEmpty()) {
-                    lines.add(currentLine.toString())
-                }
-                currentLine = StringBuilder(word)
+        val paragraphs = text.replace("\r\n", "\n").split('\n')
+        for (paragraph in paragraphs) {
+            if (paragraph.isBlank()) {
+                lines.add("")
+                continue
             }
-        }
-        if (currentLine.isNotEmpty()) {
-            lines.add(currentLine.toString())
+            val words = paragraph.trim().split(Regex("\\s+"))
+            var currentLine = StringBuilder()
+            for (word in words) {
+                val potentialLine = if (currentLine.isEmpty()) word else "$currentLine $word"
+                if (paint.measureText(potentialLine) <= maxWidth) {
+                    currentLine = StringBuilder(potentialLine)
+                } else {
+                    if (currentLine.isNotEmpty()) {
+                        lines.add(currentLine.toString())
+                        currentLine = StringBuilder()
+                    }
+                    if (paint.measureText(word) <= maxWidth) {
+                        currentLine.append(word)
+                    } else {
+                        for (ch in word) {
+                            val test = currentLine.toString() + ch
+                            if (paint.measureText(test) <= maxWidth) {
+                                currentLine.append(ch)
+                            } else {
+                                if (currentLine.isNotEmpty()) lines.add(currentLine.toString())
+                                currentLine = StringBuilder(ch.toString())
+                            }
+                        }
+                    }
+                }
+            }
+            if (currentLine.isNotEmpty()) {
+                lines.add(currentLine.toString())
+            }
         }
         return lines
     }

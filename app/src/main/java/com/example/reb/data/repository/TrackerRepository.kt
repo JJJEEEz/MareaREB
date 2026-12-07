@@ -8,6 +8,7 @@ import com.example.reb.data.local.entity.DailyRecord
 import com.example.reb.data.local.entity.Medication
 import com.example.reb.data.local.entity.MedicationLog
 import com.example.reb.data.local.entity.MoodLevel
+import com.example.reb.util.IdGenerator
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.gotrue.auth
 import io.github.jan.supabase.postgrest.postgrest
@@ -24,13 +25,12 @@ class TrackerRepository(
 
     // --- Flow Streams from Room ---
 
-    fun getDailyRecord(date: String): Flow<DailyRecord?> {
-        return dailyRecordDao.getDailyRecordByDate(date, getCurrentUserId())
+    fun getDailyRecord(date: String, userId: String = getCurrentUserId()): Flow<DailyRecord?> {
+        return dailyRecordDao.getDailyRecordByDate(date, userId)
     }
 
-    fun getAllDailyRecords(): Flow<List<DailyRecord>> {
-        val uid = getCurrentUserId()
-        return if (uid != "guest") dailyRecordDao.getAllDailyRecordsByUser(uid) else dailyRecordDao.getAllDailyRecords()
+    fun getAllDailyRecords(userId: String = getCurrentUserId()): Flow<List<DailyRecord>> {
+        return if (userId != "guest") dailyRecordDao.getAllDailyRecordsByUser(userId) else dailyRecordDao.getAllDailyRecords()
     }
 
     suspend fun getAllDailyRecordsOnce(): List<DailyRecord> {
@@ -228,6 +228,7 @@ class TrackerRepository(
             )
         } else {
             MedicationLog(
+                id = IdGenerator.nextId(),
                 userId = currentUserId,
                 dailyRecordDate = dailyRecordDate,
                 medicationId = medicationId,
@@ -236,8 +237,9 @@ class TrackerRepository(
                 updatedAt = System.currentTimeMillis()
             )
         }
-        val id = medicationLogDao.insertOrUpdateLog(log)
-        val localLog = log.copy(id = if (existing != null && existing.id != 0L) existing.id else id)
+        val returnedId = medicationLogDao.insertOrUpdateLog(log)
+        val resolvedId = if (returnedId != -1L) returnedId else log.id
+        val localLog = log.copy(id = resolvedId)
 
         if (currentUserId != "guest" && supabaseClient != null) {
             try {
@@ -254,9 +256,15 @@ class TrackerRepository(
         val user = supabaseClient?.auth?.currentUserOrNull()
             ?: supabaseClient?.auth?.currentSessionOrNull()?.user
         val currentUserId = user?.id ?: "guest"
-        val localMed = medication.copy(userId = currentUserId, isSynced = false, updatedAt = System.currentTimeMillis())
-        val id = medicationDao.insertOrUpdateMedication(localMed)
-        val savedMed = localMed.copy(id = id)
+        val localMed = medication.copy(
+            id = if (medication.id == 0L) IdGenerator.nextId() else medication.id,
+            userId = currentUserId,
+            isSynced = false,
+            updatedAt = System.currentTimeMillis()
+        )
+        val returnedId = medicationDao.insertOrUpdateMedication(localMed)
+        val resolvedId = if (returnedId != -1L) returnedId else localMed.id
+        val savedMed = localMed.copy(id = resolvedId)
 
         if (currentUserId != "guest" && supabaseClient != null) {
             try {
@@ -271,10 +279,14 @@ class TrackerRepository(
 
     suspend fun deleteMedication(medication: Medication) = withContext(Dispatchers.IO) {
         medicationDao.deleteMedication(medication)
-        if (supabaseClient != null) {
+        val currentUserId = getCurrentUserId()
+        if (currentUserId != "guest" && supabaseClient != null) {
             try {
                 supabaseClient.postgrest["medications"].delete {
-                    filter { eq("id", medication.id) }
+                    filter {
+                        eq("id", medication.id)
+                        eq("user_id", currentUserId)
+                    }
                 }
                 Log.d("TrackerRepository", "Medication deleted from Supabase")
             } catch (e: Exception) {
@@ -295,8 +307,15 @@ class TrackerRepository(
         val unsyncedRecords = dailyRecordDao.getUnsyncedRecords()
         for (record in unsyncedRecords) {
             try {
-                supabaseClient.postgrest["daily_records"].upsert(record)
-                dailyRecordDao.insertOrUpdateDailyRecord(record.copy(isSynced = true))
+                val wasGuest = record.userId == "guest"
+                val toSync = if (wasGuest) record.copy(userId = currentUserId) else record
+                supabaseClient.postgrest["daily_records"].upsert(toSync)
+                dailyRecordDao.insertOrUpdateDailyRecord(toSync.copy(isSynced = true))
+                if (wasGuest) {
+                    try {
+                        dailyRecordDao.deleteDailyRecordForUser("guest", record.date)
+                    } catch (_: Exception) {}
+                }
             } catch (e: Exception) {
                 Log.e("TrackerRepository", "Error syncing unsynced record", e)
             }
@@ -306,8 +325,9 @@ class TrackerRepository(
         val unsyncedMeds = medicationDao.getUnsyncedMedications()
         for (med in unsyncedMeds) {
             try {
-                supabaseClient.postgrest["medications"].upsert(med)
-                medicationDao.insertOrUpdateMedication(med.copy(isSynced = true))
+                val toSync = med.copy(userId = currentUserId)
+                supabaseClient.postgrest["medications"].upsert(toSync)
+                medicationDao.insertOrUpdateMedication(toSync.copy(isSynced = true))
             } catch (e: Exception) {
                 Log.e("TrackerRepository", "Error syncing unsynced medication", e)
             }
@@ -317,8 +337,9 @@ class TrackerRepository(
         val unsyncedLogs = medicationLogDao.getUnsyncedLogs()
         for (log in unsyncedLogs) {
             try {
-                supabaseClient.postgrest["medication_logs"].upsert(log)
-                medicationLogDao.insertOrUpdateLog(log.copy(isSynced = true))
+                val toSync = log.copy(userId = currentUserId)
+                supabaseClient.postgrest["medication_logs"].upsert(toSync)
+                medicationLogDao.insertOrUpdateLog(toSync.copy(isSynced = true))
             } catch (e: Exception) {
                 Log.e("TrackerRepository", "Error syncing unsynced log", e)
             }
@@ -330,6 +351,7 @@ class TrackerRepository(
             ?: supabaseClient?.auth?.currentSessionOrNull()?.user
         val currentUserId = user?.id ?: return@withContext
         if (currentUserId == "guest" || supabaseClient == null) return@withContext
+
         try {
             Log.d("TrackerRepository", "Fetching remote records for user: $currentUserId")
             val remoteRecords = supabaseClient.postgrest["daily_records"]
@@ -337,27 +359,52 @@ class TrackerRepository(
                 .decodeList<DailyRecord>()
             Log.d("TrackerRepository", "Fetched ${remoteRecords.size} daily_records from Supabase. Dates: ${remoteRecords.map { it.date }}")
             for (record in remoteRecords) {
-                dailyRecordDao.insertOrUpdateDailyRecord(record.copy(isSynced = true))
+                val local = dailyRecordDao.getDailyRecordByDateOnce(record.date, currentUserId)
+                if (local == null || local.userId != currentUserId || (local.isSynced && record.updatedAt >= local.updatedAt)) {
+                    dailyRecordDao.insertOrUpdateDailyRecord(record.copy(isSynced = true))
+                }
             }
+        } catch (e: Exception) {
+            Log.e("TrackerRepository", "Error fetching daily_records from Supabase", e)
+        }
 
+        try {
             val remoteMeds = supabaseClient.postgrest["medications"]
                 .select { filter { eq("user_id", currentUserId) } }
                 .decodeList<Medication>()
             Log.d("TrackerRepository", "Fetched ${remoteMeds.size} medications from Supabase")
             for (med in remoteMeds) {
-                medicationDao.insertOrUpdateMedication(med.copy(isSynced = true))
+                val local = medicationDao.getMedicationById(med.id)
+                if (local == null || local.userId != currentUserId || (local.isSynced && med.updatedAt >= local.updatedAt)) {
+                    medicationDao.insertOrUpdateMedication(med.copy(isSynced = true))
+                }
             }
+        } catch (e: Exception) {
+            Log.e("TrackerRepository", "Error fetching medications from Supabase", e)
+        }
 
+        try {
             val remoteLogs = supabaseClient.postgrest["medication_logs"]
                 .select { filter { eq("user_id", currentUserId) } }
                 .decodeList<MedicationLog>()
             Log.d("TrackerRepository", "Fetched ${remoteLogs.size} medication_logs from Supabase")
             for (log in remoteLogs) {
-                medicationLogDao.insertOrUpdateLog(log.copy(isSynced = true))
+                try {
+                    if (medicationDao.getMedicationById(log.medicationId) == null) continue
+                    val local = medicationLogDao.getLogByDateAndMedication(log.dailyRecordDate, log.medicationId)
+                    if (local == null || local.userId != currentUserId || (local.isSynced && log.updatedAt >= local.updatedAt)) {
+                        if (local != null && local.id != log.id) {
+                            medicationLogDao.deleteLog(local)
+                        }
+                        medicationLogDao.insertOrUpdateLog(log.copy(isSynced = true))
+                    }
+                } catch (e: Exception) {
+                    Log.e("TrackerRepository", "Error saving remote medication_log ${log.id}", e)
+                }
             }
             Log.d("TrackerRepository", "Tracker data fetched completely for user: $currentUserId")
         } catch (e: Exception) {
-            Log.e("TrackerRepository", "Error fetching tracker data from Supabase", e)
+            Log.e("TrackerRepository", "Error fetching medication_logs from Supabase", e)
         }
     }
 }

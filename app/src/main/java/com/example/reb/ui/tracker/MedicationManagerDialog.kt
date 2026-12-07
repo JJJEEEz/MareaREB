@@ -30,6 +30,7 @@ fun MedicationManagerDialog(
     onDeleteMedication: (Medication) -> Unit
 ) {
     var editingMedication by remember { mutableStateOf<Medication?>(null) }
+    var medicationToDelete by remember { mutableStateOf<Medication?>(null) }
     
     // Form States
     var name by remember { mutableStateOf("") }
@@ -351,11 +352,11 @@ fun MedicationManagerDialog(
                         )
                     }
                 } else {
-                    items(medications) { med ->
+                    items(medications, key = { it.id }) { med ->
                         MedicationItemCard(
                             medication = med,
                             onEdit = { editingMedication = med },
-                            onDelete = { onDeleteMedication(med) },
+                            onDelete = { medicationToDelete = med },
                             onToggleSuspend = { 
                                 onSaveMedication(med.copy(isSuspended = !med.isSuspended))
                             }
@@ -367,6 +368,40 @@ fun MedicationManagerDialog(
                     Spacer(modifier = Modifier.height(40.dp))
                 }
             }
+        }
+
+        medicationToDelete?.let { med ->
+            AlertDialog(
+                onDismissRequest = { medicationToDelete = null },
+                title = { Text("¿Eliminar medicamento?", fontWeight = FontWeight.Bold) },
+                text = {
+                    Text(
+                        "Al eliminar \"${med.name}\" también se borrará su historial de tomas de forma permanente. Si solo dejaste de tomarlo, puedes usar el botón de pausa."
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            if (editingMedication?.id == med.id) {
+                                editingMedication = null
+                            }
+                            onDeleteMedication(med)
+                            medicationToDelete = null
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        )
+                    ) {
+                        Text("Eliminar")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { medicationToDelete = null }) {
+                        Text("Cancelar")
+                    }
+                }
+            )
         }
     }
 }

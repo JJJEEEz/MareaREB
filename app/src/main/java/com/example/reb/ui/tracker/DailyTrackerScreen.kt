@@ -48,41 +48,46 @@ fun DailyTrackerScreen(
         viewModel.syncUnsyncedData()
     }
 
-    val sleepHours = record?.sleepHours ?: 8
-    val initialMoodLevel = record?.moodLevel ?: MoodLevel.ESTABLE
-    val irritableMania = record?.irritableMania ?: false
-    val moodFluctuations = record?.moodFluctuations ?: 0
-    val comments = record?.additionalComments ?: ""
+    val recordForSelectedDate = record?.takeIf { it.date == uiState.selectedDate }
+    val sleepHours = recordForSelectedDate?.sleepHours ?: 8
+    val initialMoodLevel = recordForSelectedDate?.moodLevel ?: MoodLevel.ESTABLE
+    val irritableMania = recordForSelectedDate?.irritableMania ?: false
+    val moodFluctuations = recordForSelectedDate?.moodFluctuations ?: 0
     
     val levels = remember { MoodLevel.values() }
-    var currentMoodLevel by remember(initialMoodLevel) { mutableStateOf(initialMoodLevel) }
-    var sliderPosition by remember(initialMoodLevel) {
+    var currentMoodLevel by remember(uiState.selectedDate, initialMoodLevel) { mutableStateOf(initialMoodLevel) }
+    var sliderPosition by remember(uiState.selectedDate, initialMoodLevel) {
         val idx = levels.indexOf(initialMoodLevel).coerceAtLeast(0)
         mutableFloatStateOf((levels.size - 1 - idx).toFloat())
     }
 
-    var menstrualPeriodState by remember(record) { mutableStateOf(record?.menstrualPeriod ?: false) }
-    var weightText by remember(uiState.selectedDate) {
-        val w = record?.weight
-        mutableStateOf(if (w != null && w > 0f) (if (w % 1f == 0f) w.toInt().toString() else w.toString()) else "")
+    var menstrualPeriodState by remember(uiState.selectedDate, recordForSelectedDate?.menstrualPeriod) {
+        mutableStateOf(recordForSelectedDate?.menstrualPeriod ?: false)
     }
-    var commentsText by remember(uiState.selectedDate) { mutableStateOf(comments) }
-    LaunchedEffect(record?.date, record?.additionalComments) {
-        if (record != null && record.date == uiState.selectedDate && commentsText.isEmpty() && !record.additionalComments.isNullOrBlank()) {
-            commentsText = record.additionalComments
+    var weightText by remember(uiState.selectedDate) { mutableStateOf("") }
+    var weightEditedByUser by remember(uiState.selectedDate) { mutableStateOf(false) }
+
+    // If today's record has no weight set, pre-fill with the latest recorded weight
+    LaunchedEffect(uiState.selectedDate, recordForSelectedDate?.weight) {
+        if (!weightEditedByUser) {
+            val w = recordForSelectedDate?.weight
+            if (w != null && w > 0f) {
+                weightText = if (w % 1f == 0f) w.toInt().toString() else w.toString()
+            } else {
+                val prevWeight = viewModel.getPreviousDayWeight(uiState.selectedDate)
+                weightText = if (prevWeight != null && prevWeight > 0f) {
+                    if (prevWeight % 1f == 0f) prevWeight.toInt().toString() else prevWeight.toString()
+                } else ""
+            }
         }
     }
 
-    // If today's record has no weight set, pre-fill with the latest recorded weight
-    LaunchedEffect(uiState.selectedDate, record?.weight) {
-        if (record?.weight != null && record.weight > 0f) {
-            val w = record.weight
-            weightText = if (w % 1f == 0f) w.toInt().toString() else w.toString()
-        } else if (weightText.isBlank()) {
-            val prevWeight = viewModel.getPreviousDayWeight(uiState.selectedDate)
-            if (prevWeight != null && prevWeight > 0f) {
-                weightText = if (prevWeight % 1f == 0f) prevWeight.toInt().toString() else prevWeight.toString()
-            }
+    var commentsText by remember(uiState.selectedDate) { mutableStateOf("") }
+    var commentsHydrated by remember(uiState.selectedDate) { mutableStateOf(false) }
+    LaunchedEffect(uiState.selectedDate, recordForSelectedDate?.additionalComments) {
+        if (!commentsHydrated && recordForSelectedDate != null) {
+            commentsText = recordForSelectedDate.additionalComments ?: ""
+            commentsHydrated = true
         }
     }
     var showMedicationDialog by remember { mutableStateOf(false) }
@@ -474,10 +479,17 @@ fun DailyTrackerScreen(
                     Spacer(modifier = Modifier.height(12.dp))
 
                     val activeMedications = uiState.medications.filter { med ->
+                        val hasLogForDay = uiState.medicationLogs.any { it.medicationId == med.id && it.pillsTaken > 0.0 }
+                        if (hasLogForDay) return@filter true
                         if (med.isSuspended) return@filter false
-                        val eDate = med.endDate ?: return@filter true
                         val selectedLocalDate = try { java.time.LocalDate.parse(uiState.selectedDate) } catch (_: Exception) { java.time.LocalDate.now() }
-                        val endLocalDate = java.time.Instant.ofEpochMilli(eDate).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+                        val zone = java.time.ZoneId.systemDefault()
+                        if (med.startDate > 0L) {
+                            val startLocalDate = java.time.Instant.ofEpochMilli(med.startDate).atZone(zone).toLocalDate()
+                            if (selectedLocalDate.isBefore(startLocalDate)) return@filter false
+                        }
+                        val eDate = med.endDate ?: return@filter true
+                        val endLocalDate = java.time.Instant.ofEpochMilli(eDate).atZone(zone).toLocalDate()
                         !selectedLocalDate.isAfter(endLocalDate)
                     }
 
@@ -623,6 +635,7 @@ fun DailyTrackerScreen(
                             onValueChange = { input ->
                                 if (input.isEmpty() || input.matches(Regex("""^\d{0,3}([.,]\d{0,2})?$"""))) {
                                     weightText = input
+                                    weightEditedByUser = true
                                 }
                             },
                             placeholder = { Text("Ej. 65") },
@@ -661,7 +674,10 @@ fun DailyTrackerScreen(
 
                     OutlinedTextField(
                         value = commentsText,
-                        onValueChange = { commentsText = it },
+                        onValueChange = {
+                            commentsText = it
+                            commentsHydrated = true
+                        },
                         placeholder = { Text("¿Cómo te sientes en este momento? No hay respuestas incorrectas...") },
                         shape = RoundedCornerShape(16.dp),
                         colors = OutlinedTextFieldDefaults.colors(
@@ -679,6 +695,10 @@ fun DailyTrackerScreen(
             var isSavingLocally by remember { mutableStateOf(false) }
             val configuration = androidx.compose.ui.platform.LocalConfiguration.current
             val isTabletOrLandscape = configuration.screenWidthDp >= 600 || configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+
+            LaunchedEffect(isTabletOrLandscape) {
+                if (isTabletOrLandscape) isSavingLocally = false
+            }
 
             Box(
                 modifier = Modifier
@@ -720,10 +740,10 @@ fun DailyTrackerScreen(
                         contentScale = androidx.compose.ui.layout.ContentScale.FillBounds
                     )
                 } else {
-                    val isLoading = uiState.isLoading || isSavingLocally
+                    val isButtonLoading = if (isTabletOrLandscape) uiState.isLoading else (uiState.isLoading || isSavingLocally)
                     Button(
                         onClick = {
-                            isSavingLocally = true
+                            if (!isTabletOrLandscape) isSavingLocally = true
                             val parsedWeight = weightText.trim().replace(',', '.').toFloatOrNull()
                             viewModel.saveFullRecord(
                                 sleepHours = sleepHours,
@@ -734,7 +754,7 @@ fun DailyTrackerScreen(
                                 weight = parsedWeight
                             )
                         },
-                        enabled = !isLoading,
+                        enabled = !isButtonLoading,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary
@@ -744,7 +764,7 @@ fun DailyTrackerScreen(
                             .fillMaxWidth()
                             .height(52.dp)
                     ) {
-                        if (isLoading && isTabletOrLandscape) {
+                        if (isButtonLoading && isTabletOrLandscape) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(22.dp),
                                 color = MaterialTheme.colorScheme.onPrimary,

@@ -23,6 +23,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import com.example.reb.data.local.AppDatabase
 import com.example.reb.data.remote.SupabaseClientProvider
 import com.example.reb.data.repository.ProfileRepository
@@ -46,9 +48,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+    private val pendingNavigationTab = mutableStateOf<Int?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+
+        if (intent?.getStringExtra("NAVIGATE_TO") == "SECURITY_PLAN") {
+            pendingNavigationTab.value = 2
+        }
 
         val db = AppDatabase.getDatabase(applicationContext)
         val supabase = SupabaseClientProvider.client
@@ -57,10 +65,23 @@ class MainActivity : ComponentActivity() {
         val securityRepo = SecurityPlanRepository(db.securityPlanDao(), db.emergencyContactDao(), supabase)
         val profileRepo = ProfileRepository(db.userProfileDao(), supabase)
 
-        val trackerViewModel = TrackerViewModel(trackerRepo)
-        val securityViewModel = SecurityPlanViewModel(securityRepo)
-        val profileViewModel = ProfileViewModel(profileRepo)
-        val authViewModel = AuthViewModel()
+        val factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                return when {
+                    modelClass.isAssignableFrom(TrackerViewModel::class.java) -> TrackerViewModel(trackerRepo) as T
+                    modelClass.isAssignableFrom(SecurityPlanViewModel::class.java) -> SecurityPlanViewModel(securityRepo) as T
+                    modelClass.isAssignableFrom(ProfileViewModel::class.java) -> ProfileViewModel(profileRepo) as T
+                    modelClass.isAssignableFrom(AuthViewModel::class.java) -> AuthViewModel() as T
+                    else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
+                }
+            }
+        }
+        val viewModelProvider = ViewModelProvider(this, factory)
+        val trackerViewModel = viewModelProvider[TrackerViewModel::class.java]
+        val securityViewModel = viewModelProvider[SecurityPlanViewModel::class.java]
+        val profileViewModel = viewModelProvider[ProfileViewModel::class.java]
+        val authViewModel = viewModelProvider[AuthViewModel::class.java]
         authViewModelRef = authViewModel
         authViewModel.handleDeepLink(intent)
 
@@ -86,11 +107,29 @@ class MainActivity : ComponentActivity() {
                                     db.clearAllTables()
                                 }
                             }
+                            trackerViewModel.setActiveUser(currentUserId)
                             if (!authState.isGuest) {
+                                coroutineScope {
+                                    launch { profileRepo.syncUnsyncedData() }
+                                    launch { securityRepo.syncUnsyncedData() }
+                                    launch { trackerRepo.syncUnsyncedData() }
+                                }
                                 coroutineScope {
                                     launch { profileRepo.fetchFromRemote() }
                                     launch { securityRepo.fetchFromRemote() }
                                     launch { trackerRepo.fetchFromRemote() }
+                                }
+                                if (authState.isNewRegistration && authState.name.isNotBlank() && profileRepo.getUserProfileOnce() == null) {
+                                    profileRepo.saveUserProfile(
+                                        com.example.reb.data.local.entity.UserProfile(
+                                            id = 1,
+                                            patientName = authState.name.trim(),
+                                            patientPhone = "",
+                                            doctorName = "",
+                                            therapistName = "",
+                                            pharmacyName = ""
+                                        )
+                                    )
                                 }
                             }
                             // Wait until the initial Room database state is fully loaded in memory for both tracker and profile
@@ -100,6 +139,7 @@ class MainActivity : ComponentActivity() {
                         }
                         isInitialLoading = false
                     } else {
+                        trackerViewModel.setActiveUser("guest")
                         val lastUserId = sharedPrefs.getString("last_user_id", null)
                         if (lastUserId != null && lastUserId != "guest") {
                             withContext(Dispatchers.IO) {
@@ -143,11 +183,17 @@ class MainActivity : ComponentActivity() {
                 } else {
 
                     val initialTab = when {
-                        intent?.getStringExtra("NAVIGATE_TO") == "SECURITY_PLAN" -> 2
+                        pendingNavigationTab.value != null -> pendingNavigationTab.value!!
                         authState.isNewRegistration -> 3
                         else -> 0
                     }
                     var selectedTab by remember { mutableIntStateOf(initialTab) }
+                    LaunchedEffect(pendingNavigationTab.value) {
+                        pendingNavigationTab.value?.let { targetTab ->
+                            selectedTab = targetTab
+                            pendingNavigationTab.value = null
+                        }
+                    }
                     var showGuideModal by remember { mutableStateOf(false) }
                     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
                     val scope = rememberCoroutineScope()
@@ -278,7 +324,15 @@ class MainActivity : ComponentActivity() {
                                     icon = { Icon(Icons.Default.ExitToApp, contentDescription = "Cerrar sesión") },
                                     onClick = {
                                         scope.launch { drawerState.close() }
-                                        authViewModel.logout()
+                                        authViewModel.logout(
+                                            onBeforeSignOut = {
+                                                if (!authState.isGuest) {
+                                                    profileRepo.syncUnsyncedData()
+                                                    securityRepo.syncUnsyncedData()
+                                                    trackerRepo.syncUnsyncedData()
+                                                }
+                                            }
+                                        )
                                     },
                                     modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
                                 )
@@ -379,6 +433,9 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.getStringExtra("NAVIGATE_TO") == "SECURITY_PLAN") {
+            pendingNavigationTab.value = 2
+        }
         authViewModelRef?.handleDeepLink(intent)
     }
 }

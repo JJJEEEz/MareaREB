@@ -56,7 +56,9 @@ import com.example.reb.service.PdfExportService
 import com.example.reb.ui.profile.ProfileViewModel
 import com.example.reb.ui.tracker.TrackerViewModel
 import com.example.reb.util.UserPreferences
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
@@ -95,7 +97,8 @@ fun DashboardScreen(
     val monthRecords = allRecords.filter { it.date.startsWith(targetPrefix) }
     val monthLogs = allMedicationLogs.filter { it.dailyRecordDate.startsWith(targetPrefix) }
 
-    val recordsToAnalyze = if (monthRecords.isNotEmpty()) monthRecords else if (selectedYearMonth == YearMonth.now()) listOfNotNull(uiState.currentRecord) else emptyList()
+    val fallbackCurrent = uiState.currentRecord?.takeIf { it.date.startsWith(targetPrefix) }
+    val recordsToAnalyze = if (monthRecords.isNotEmpty()) monthRecords else listOfNotNull(fallbackCurrent)
 
     val avgSleepHours = if (recordsToAnalyze.isNotEmpty()) {
         val totalSleep = recordsToAnalyze.mapNotNull { it.sleepHours }.sum()
@@ -119,9 +122,25 @@ fun DashboardScreen(
     }
 
     val adherencePercent = if (uiState.medications.isNotEmpty() && recordsToAnalyze.isNotEmpty()) {
-        val daysWithRecords = recordsToAnalyze.size
-        val totalExpected = uiState.medications.sumOf { it.targetPillsPerDay } * daysWithRecords
-        val totalTaken = monthLogs.sumOf { it.pillsTaken }
+        val zone = java.time.ZoneId.systemDefault()
+        val totalExpected = recordsToAnalyze.sumOf { rec ->
+            val recDate = try { LocalDate.parse(rec.date) } catch (_: Exception) { null }
+            uiState.medications.filter { med ->
+                if (med.isSuspended) return@filter false
+                if (recDate == null) return@filter true
+                val startOk = if (med.startDate > 0L) {
+                    val sDate = java.time.Instant.ofEpochMilli(med.startDate).atZone(zone).toLocalDate()
+                    !recDate.isBefore(sDate)
+                } else true
+                val endOk = med.endDate?.let { eMillis ->
+                    val eDate = java.time.Instant.ofEpochMilli(eMillis).atZone(zone).toLocalDate()
+                    !recDate.isAfter(eDate)
+                } ?: true
+                startOk && endOk
+            }.sumOf { it.targetPillsPerDay }
+        }
+        val analyzedDates = recordsToAnalyze.map { it.date }.toSet()
+        val totalTaken = monthLogs.filter { it.dailyRecordDate in analyzedDates }.sumOf { it.pillsTaken }
         if (totalExpected > 0.0) {
             val pct = ((totalTaken / totalExpected) * 100).toInt().coerceIn(0, 100)
             "$pct%"
@@ -221,13 +240,15 @@ fun DashboardScreen(
                                             val freshLogs = viewModel.getAllMedicationLogsOnce()
                                             val recordsToUse = if (freshRecords.isNotEmpty()) freshRecords else allRecords
                                             val logsToUse = if (freshLogs.isNotEmpty()) freshLogs else allMedicationLogs
-                                            val result = pdfExportService.generateAndSavePdf(
-                                                profile = profileState.userProfile,
-                                                records = recordsToUse,
-                                                medications = uiState.medications,
-                                                medicationLogs = logsToUse,
-                                                yearMonth = selectedYearMonth
-                                            )
+                                            val result = withContext(Dispatchers.IO) {
+                                                pdfExportService.generateAndSavePdf(
+                                                    profile = profileState.userProfile,
+                                                    records = recordsToUse,
+                                                    medications = uiState.medications,
+                                                    medicationLogs = logsToUse,
+                                                    yearMonth = selectedYearMonth
+                                                )
+                                            }
                                             if (result != null) {
                                                 pdfSuccessResult = result
                                             } else {
@@ -273,12 +294,14 @@ fun DashboardScreen(
                                             val freshLogs = viewModel.getAllMedicationLogsOnce()
                                             val recordsToUse = if (freshRecords.isNotEmpty()) freshRecords else allRecords
                                             val logsToUse = if (freshLogs.isNotEmpty()) freshLogs else allMedicationLogs
-                                            val result = pdfExportService.generateHistoricalPdf(
-                                                profile = profileState.userProfile,
-                                                records = recordsToUse,
-                                                medications = uiState.medications,
-                                                medicationLogs = logsToUse
-                                            )
+                                            val result = withContext(Dispatchers.IO) {
+                                                pdfExportService.generateHistoricalPdf(
+                                                    profile = profileState.userProfile,
+                                                    records = recordsToUse,
+                                                    medications = uiState.medications,
+                                                    medicationLogs = logsToUse
+                                                )
+                                            }
                                             if (result != null) {
                                                 pdfSuccessResult = result
                                             } else {
@@ -413,7 +436,7 @@ fun DashboardScreen(
                 }
 
                 // Cloud Synchronization Status Indicator
-                val allSynced = uiState.currentRecord?.isSynced ?: false
+                val allSynced = allRecords.all { it.isSynced } && uiState.medications.all { it.isSynced } && allMedicationLogs.all { it.isSynced }
                 Card(
                     colors = CardDefaults.cardColors(
                         containerColor = if (allSynced) Color(0xFFE8F5E9) else MaterialTheme.colorScheme.secondaryContainer
@@ -771,11 +794,18 @@ fun SmoothMoodLineChart(
         val availableWidth = widthPx - paddingLeft - paddingRight
         val availableHeight = heightPx - paddingTop - paddingBottom
 
-        val stepX = if (sortedRecords.size > 1) availableWidth / (sortedRecords.size - 1) else availableWidth
-        val points = remember(sortedRecords, widthPx, heightPx) {
-            sortedRecords.mapIndexed { index, record ->
+        val daysInMonth = yearMonth.lengthOfMonth()
+        val points = remember(sortedRecords, widthPx, heightPx, daysInMonth) {
+            sortedRecords.map { record ->
+                val dayOfMonth = try {
+                    LocalDate.parse(record.date).dayOfMonth
+                } catch (_: Exception) { 1 }
+                val x = if (daysInMonth > 1) {
+                    paddingLeft + ((dayOfMonth - 1).toFloat() / (daysInMonth - 1)) * availableWidth
+                } else {
+                    paddingLeft + availableWidth / 2f
+                }
                 val levelIndex = if (record.moodLevel != null) levels.indexOf(record.moodLevel) else 4
-                val x = paddingLeft + (index * stepX)
                 val y = paddingTop + (levelIndex.toFloat() / (levels.size - 1)) * availableHeight
                 Offset(x, y)
             }
@@ -859,6 +889,56 @@ fun SmoothMoodLineChart(
             }
 
             if (points.isEmpty()) return@Canvas
+
+            if (points.size == 1) {
+                val singlePoint = points.first()
+                val record = sortedRecords.first()
+                val pointColor = getSliderMoodColor(record.moodLevel)
+                val dayNumber = try { LocalDate.parse(record.date).dayOfMonth.toString() } catch (_: Exception) { "" }
+
+                drawLine(
+                    color = pointColor.copy(alpha = 0.4f),
+                    start = Offset(paddingLeft, singlePoint.y),
+                    end = Offset(size.width - paddingRight, singlePoint.y),
+                    strokeWidth = 2.dp.toPx()
+                )
+                drawCircle(color = pointColor, radius = 6.dp.toPx(), center = singlePoint)
+                drawCircle(color = Color.White, radius = 2.5.dp.toPx(), center = singlePoint)
+
+                if (dayNumber.isNotEmpty()) {
+                    drawContext.canvas.nativeCanvas.drawText(
+                        "d.$dayNumber",
+                        singlePoint.x,
+                        size.height - 15f,
+                        dayAxisPaint
+                    )
+                }
+
+                if (selectedPointIndex == 0) {
+                    val moodTitle = getMoodTitle(record.moodLevel)
+                    val tooltipText = if (dayNumber.isNotEmpty()) "$moodTitle • Día $dayNumber" else moodTitle
+                    val textWidth = tooltipTextPaint.measureText(tooltipText)
+                    val bubbleWidth = textWidth + 32f
+                    val bubbleHeight = 44f
+                    val maxLeft = (size.width - paddingRight - bubbleWidth).coerceAtLeast(paddingLeft)
+                    val bubbleLeft = (singlePoint.x - bubbleWidth / 2f).coerceIn(paddingLeft, maxLeft)
+                    val bubbleTop = (singlePoint.y - 56f).coerceAtLeast(10f)
+
+                    drawRoundRect(
+                        color = Color(0xFF1E293B),
+                        topLeft = Offset(bubbleLeft, bubbleTop),
+                        size = Size(bubbleWidth, bubbleHeight),
+                        cornerRadius = CornerRadius(12f, 12f)
+                    )
+                    drawContext.canvas.nativeCanvas.drawText(
+                        tooltipText,
+                        bubbleLeft + bubbleWidth / 2f,
+                        bubbleTop + 29f,
+                        tooltipTextPaint
+                    )
+                }
+                return@Canvas
+            }
 
             // 2. Build smoothed cubic spline curve
             val strokePath = Path()
@@ -962,7 +1042,8 @@ fun SmoothMoodLineChart(
                 val textWidth = tooltipTextPaint.measureText(tooltipText)
                 val bubbleWidth = textWidth + 32f
                 val bubbleHeight = 44f
-                val bubbleLeft = (selPoint.x - bubbleWidth / 2f).coerceIn(paddingLeft, size.width - paddingRight - bubbleWidth)
+                val maxLeft = (size.width - paddingRight - bubbleWidth).coerceAtLeast(paddingLeft)
+                val bubbleLeft = (selPoint.x - bubbleWidth / 2f).coerceIn(paddingLeft, maxLeft)
                 val bubbleTop = (selPoint.y - 56f).coerceAtLeast(10f)
 
                 drawRoundRect(
@@ -1171,7 +1252,8 @@ fun SmoothWeightLineChart(
                     val textWidth = tooltipTextPaint.measureText(tooltipText)
                     val bubbleWidth = textWidth + 32f
                     val bubbleHeight = 44f
-                    val bubbleLeft = (singlePoint.x - bubbleWidth / 2f).coerceIn(paddingLeft, size.width - paddingRight - bubbleWidth)
+                    val maxLeft = (size.width - paddingRight - bubbleWidth).coerceAtLeast(paddingLeft)
+                    val bubbleLeft = (singlePoint.x - bubbleWidth / 2f).coerceIn(paddingLeft, maxLeft)
                     val bubbleTop = (singlePoint.y - 56f).coerceAtLeast(10f)
 
                     drawRoundRect(
@@ -1282,7 +1364,8 @@ fun SmoothWeightLineChart(
                 val textWidth = tooltipTextPaint.measureText(tooltipText)
                 val bubbleWidth = textWidth + 32f
                 val bubbleHeight = 44f
-                val bubbleLeft = (selPoint.x - bubbleWidth / 2f).coerceIn(paddingLeft, size.width - paddingRight - bubbleWidth)
+                val maxLeft = (size.width - paddingRight - bubbleWidth).coerceAtLeast(paddingLeft)
+                val bubbleLeft = (selPoint.x - bubbleWidth / 2f).coerceIn(paddingLeft, maxLeft)
                 val bubbleTop = (selPoint.y - 56f).coerceAtLeast(10f)
 
                 drawRoundRect(

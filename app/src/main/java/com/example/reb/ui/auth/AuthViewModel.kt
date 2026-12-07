@@ -185,10 +185,12 @@ class AuthViewModel : ViewModel() {
                         this.email = email
                         this.password = password
                     }
+                    val userId = client.auth.currentSessionOrNull()?.user?.id ?: client.auth.currentUserOrNull()?.id
                     _uiState.value = _uiState.value.copy(
                         isLoading = false,
                         isAuthenticated = true,
                         isNewRegistration = false,
+                        currentUserId = userId,
                         successMessage = "¡Sesión iniciada con éxito!"
                     )
                 } else {
@@ -196,12 +198,23 @@ class AuthViewModel : ViewModel() {
                         this.email = email
                         this.password = password
                     }
-                    _uiState.value = _uiState.value.copy(
-                        isLoading = false,
-                        isAuthenticated = true,
-                        isNewRegistration = true,
-                        successMessage = "¡Registro exitoso!"
-                    )
+                    val session = client.auth.currentSessionOrNull()
+                    if (session != null) {
+                        _uiState.value = _uiState.value.copy(
+                            isLoading = false,
+                            isAuthenticated = true,
+                            isNewRegistration = true,
+                            currentUserId = session.user?.id,
+                            successMessage = "¡Registro exitoso!"
+                        )
+                    } else {
+                        _uiState.value = _uiState.value.copy(
+                            isLoading = false,
+                            isAuthenticated = false,
+                            isLoginMode = true,
+                            successMessage = "Cuenta creada. Revisa tu correo para confirmarla y luego inicia sesión."
+                        )
+                    }
                 }
             } catch (e: Exception) {
                 _uiState.value = _uiState.value.copy(
@@ -251,9 +264,15 @@ class AuthViewModel : ViewModel() {
         }
     }
 
-    fun logout(onLogout: (suspend () -> Unit)? = null) {
+    fun logout(
+        onBeforeSignOut: (suspend () -> Unit)? = null,
+        onLogout: (suspend () -> Unit)? = null
+    ) {
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isLoading = true)
+            try {
+                onBeforeSignOut?.invoke()
+            } catch (_: Exception) {}
             try {
                 SupabaseClientProvider.client?.auth?.signOut()
             } catch (e: Exception) {
